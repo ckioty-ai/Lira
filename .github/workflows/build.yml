@@ -1,0 +1,34 @@
+name: Build Lira APK
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK and NDK
+        run: |
+          sudo apt-get update && sudo apt-get install -y nasm
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+
+      - name: Signing key
+        run: keytool -genkeypair -keystore TMessagesProj/config/release.keystore -storepass android -keypass android -alias androidkey -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Lira
+
+      - name: Build
+        run: ./gradlew --no-daemon :TMessagesProj_AppStandalone:assembleAfatStandalone
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lira-apk
+          path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
