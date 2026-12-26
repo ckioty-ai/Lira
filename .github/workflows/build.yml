@@ -1,4 +1,4 @@
-name: Build Lira APK
+name : Build Lira APK
 on: workflow_dispatch
 
 jobs:
@@ -38,6 +38,189 @@ jobs:
           icon = f'<adaptive-icon {ns}><background android:drawable="@drawable/lira_bg"/><foreground android:drawable="@drawable/lira_fg"/></adaptive-icon>'
           for name in ['ic_launcher', 'ic_launcher_round', 'owpg_icon_dark_launcher', 'owpg_icon_dark_launcher_round']:
               open(res + f'mipmap-anydpi-v26/{name}.xml', 'w').write(icon)
+          PY
+
+      - name: Lira texts inside app
+        run: |
+          python3 - <<'PY'
+          import glob
+          def edit(path, old, new):
+              s = open(path, encoding='utf-8').read()
+              assert old in s, (path, old)
+              open(path, 'w', encoding='utf-8').write(s.replace(old, new))
+          for f in glob.glob('TMessagesProj/src/main/res/values*/strings.xml'):
+              s = open(f, encoding='utf-8').read()
+              open(f, 'w', encoding='utf-8').write(s.replace('OwpenGram', 'Lira'))
+          j = 'TMessagesProj/src/main/java/org/telegram/'
+          edit(j + 'ui/DialogsActivity.java', 'serverName != null ? serverName : getString(R.string.AppName)', 'getString(R.string.AppName)')
+          edit(j + 'ui/SettingsActivity.java', 'return "OwpenGram " +', 'return "Lira " +')
+          edit(j + 'messenger/MessagesController.java', 'user.first_name = "OwpenGram";', 'user.first_name = "Lira";')
+          edit(j + 'messenger/LocaleController.java', 'if (value == null || value.isEmpty()) {\n            return value;\n        }\n        final String brand', 'if (value == null || value.isEmpty()) {\n            return value;\n        }\n        value = value.replace("OwpenGram", "Lira");\n        final String brand')
+          edit(j + 'owpengram/OwpengramServers.java', 'public static String brandNameForAccount(int accountNum) {', 'public static String brandNameForAccount(int accountNum) {\n        return brandNameRaw(accountNum) == null ? null : "Lira";\n    }\n\n    private static String brandNameRaw(int accountNum) {')
+          PY
+
+      - name: Lira panel connection
+        run: |
+          python3 - <<'PY'
+          J = 'TMessagesProj/src/main/java/org/telegram/'
+
+          JAVA = '''package org.telegram.messenger;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import org.telegram.tgnet.TLRPC;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.HashMap;
+          import java.util.Map;
+
+          public class LiraBadges {
+              private static final String LIST_URL = "https://mazlom.rzk26.site/Lira/?list";
+              private static volatile Map<String, String> map;
+              private static volatile long lastFetch;
+
+              private static SharedPreferences prefs() {
+                  return ApplicationLoader.applicationContext.getSharedPreferences("lira", Context.MODE_PRIVATE);
+              }
+
+              private static Map<String, String> parse(String json) throws Exception {
+                  Map<String, String> result = new HashMap<>();
+                  JSONArray array = new JSONArray(json);
+                  for (int i = 0; i < array.length(); i++) {
+                      JSONObject o = array.getJSONObject(i);
+                      result.put(o.getString("type") + ":" + o.getString("id"), o.getString("badge"));
+                  }
+                  return result;
+              }
+
+              public static String badge(int account, String type, long id) {
+                  if (org.telegram.owpengram.OwpengramServers.brandNameForAccount(account) == null) {
+                      return null;
+                  }
+                  Map<String, String> current = map;
+                  if (current == null) {
+                      try {
+                          current = parse(prefs().getString("list", "[]"));
+                      } catch (Exception e) {
+                          current = new HashMap<>();
+                      }
+                      map = current;
+                  }
+                  refresh();
+                  return current.get(type + ":" + id);
+              }
+
+              public static void apply(int account, TLRPC.User user) {
+                  if (user != null) {
+                      set(user, badge(account, "user", user.id), true);
+                  }
+              }
+
+              public static void apply(int account, TLRPC.Chat chat) {
+                  if (chat != null) {
+                      set(chat, badge(account, "channel", chat.id), true);
+                  }
+              }
+
+              private static void set(TLRPC.User user, String badge, boolean value) {
+                  if (badge == null) return;
+                  if (badge.equals("verified") || badge.equals("owner")) user.verified = value;
+                  if (badge.equals("scam")) user.scam = value;
+                  if (badge.equals("fake")) user.fake = value;
+              }
+
+              private static void set(TLRPC.Chat chat, String badge, boolean value) {
+                  if (badge == null) return;
+                  if (badge.equals("verified")) chat.verified = value;
+                  if (badge.equals("scam")) chat.scam = value;
+                  if (badge.equals("fake")) chat.fake = value;
+              }
+
+              private static synchronized void refresh() {
+                  long now = System.currentTimeMillis();
+                  if (now - lastFetch < 60000) return;
+                  lastFetch = now;
+                  new Thread(() -> {
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(LIST_URL).openConnection();
+                          c.setConnectTimeout(10000);
+                          c.setReadTimeout(10000);
+                          ByteArrayOutputStream out = new ByteArrayOutputStream();
+                          try (InputStream in = c.getInputStream()) {
+                              byte[] buffer = new byte[4096];
+                              int n;
+                              while ((n = in.read(buffer)) > 0 && out.size() < 1000000) out.write(buffer, 0, n);
+                          }
+                          String json = out.toString("UTF-8");
+                          final Map<String, String> fresh = parse(json);
+                          final Map<String, String> old = map;
+                          if (fresh.equals(old)) return;
+                          map = fresh;
+                          prefs().edit().putString("list", json).apply();
+                          AndroidUtilities.runOnUIThread(() -> update(old, fresh));
+                      } catch (Exception e) {
+                          FileLog.e(e);
+                      }
+                  }).start();
+              }
+
+              private static void update(Map<String, String> old, Map<String, String> fresh) {
+                  for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                      if (!UserConfig.getInstance(a).isClientActivated()
+                              || org.telegram.owpengram.OwpengramServers.brandNameForAccount(a) == null) {
+                          continue;
+                      }
+                      MessagesController controller = MessagesController.getInstance(a);
+                      for (TLRPC.User user : controller.getUsers().values()) {
+                          if (old != null) set(user, old.get("user:" + user.id), false);
+                          set(user, fresh.get("user:" + user.id), true);
+                      }
+                      for (TLRPC.Chat chat : controller.getChats().values()) {
+                          if (old != null) set(chat, old.get("channel:" + chat.id), false);
+                          set(chat, fresh.get("channel:" + chat.id), true);
+                      }
+                      NotificationCenter.getInstance(a).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_ALL);
+                  }
+              }
+          }
+          '''
+
+          def edit(path, old, new):
+              s = open(J + path, encoding='utf-8').read()
+              assert s.count(old) >= 1, (path, old)
+              open(J + path, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+
+          open(J + 'messenger/LiraBadges.java', 'w', encoding='utf-8').write(JAVA)
+          mc = 'messenger/MessagesController.java'
+          edit(mc, 'public boolean putUser(TLRPC.User user, boolean fromCache, boolean force) {\n        if (user == null) {\n            return false;\n        }\n',
+                   'public boolean putUser(TLRPC.User user, boolean fromCache, boolean force) {\n        if (user == null) {\n            return false;\n        }\n        LiraBadges.apply(currentAccount, user);\n')
+          edit(mc, 'public void putChat(final TLRPC.Chat chat, boolean fromCache) {\n        if (chat == null) {\n            return;\n        }\n',
+                   'public void putChat(final TLRPC.Chat chat, boolean fromCache) {\n        if (chat == null) {\n            return;\n        }\n        LiraBadges.apply(currentAccount, chat);\n')
+          pa = 'ui/ProfileActivity.java'
+          edit(pa, 'otherItem.removeAllSubItems();\n        animatingItem = null;\n',
+                   'otherItem.removeAllSubItems();\n        animatingItem = null;\n'
+                   '        final long liraId = userId != 0 ? userId : chatId;\n'
+                   '        if (liraId > 0) {\n'
+                   '            otherItem.addSubItem(9001, R.drawable.msg_copy, "کپی آیدی " + liraId);\n'
+                   '            if (userId != 0 && "owner".equals(org.telegram.messenger.LiraBadges.badge(currentAccount, "user", userId))) {\n'
+                   '                otherItem.addSubItem(9002, R.drawable.msg_info, "مالک @Lira");\n'
+                   '            }\n'
+                   '        }\n')
+          edit(pa, 'public void onItemClick(final int id) {\n                if (getParentActivity() == null) {\n                    return;\n                }\n',
+                   'public void onItemClick(final int id) {\n                if (getParentActivity() == null) {\n                    return;\n                }\n'
+                   '                if (id == 9001) {\n'
+                   '                    AndroidUtilities.addToClipboard(String.valueOf(userId != 0 ? userId : chatId));\n'
+                   '                    return;\n'
+                   '                }\n'
+                   '                if (id == 9002) {\n'
+                   '                    return;\n'
+                   '                }\n')
           PY
 
       - name: Signing key
