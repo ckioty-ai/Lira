@@ -1,9 +1,6 @@
 name: Build Lira APK
 on: workflow_dispatch
 
-permissions:
-  contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,15 +22,31 @@ jobs:
           sudo apt-get update && sudo apt-get install -y nasm
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
 
+      - name: Lira name and icon
+        run: |
+          python3 - <<'PY'
+          import glob, re, os
+          res = 'TMessagesProj/src/main/res/'
+          for f in glob.glob('TMessagesProj*/src/*/res/values*/strings.xml'):
+              s = open(f, encoding='utf-8').read()
+              s = re.sub(r'(name="AppName(Beta)?">)[^<]*<', r'\1Lira<', s)
+              open(f, 'w', encoding='utf-8').write(s)
+          os.makedirs(res + 'drawable', exist_ok=True)
+          ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+          open(res + 'drawable/lira_fg.xml', 'w').write(f'<vector {ns} android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#FFFFFF" android:pathData="M40,32h12v32h18v12H40z"/></vector>')
+          open(res + 'drawable/lira_bg.xml', 'w').write(f'<shape {ns}><solid android:color="#2EA6FF"/></shape>')
+          icon = f'<adaptive-icon {ns}><background android:drawable="@drawable/lira_bg"/><foreground android:drawable="@drawable/lira_fg"/></adaptive-icon>'
+          for name in ['ic_launcher', 'ic_launcher_round', 'owpg_icon_dark_launcher', 'owpg_icon_dark_launcher_round']:
+              open(res + f'mipmap-anydpi-v26/{name}.xml', 'w').write(icon)
+          PY
+
       - name: Signing key
         run: keytool -genkeypair -keystore TMessagesProj/config/release.keystore -storepass android -keypass android -alias androidkey -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Lira
 
       - name: Build
         run: ./gradlew --no-daemon :TMessagesProj_AppStandalone:assembleAfatStandalone
 
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp "$(find TMessagesProj_AppStandalone/build/outputs/apk -name '*.apk' | head -1)" Lira.apk
-          gh release create test-${{ github.run_number }} Lira.apk --repo ${{ github.repository }} --title "Lira test ${{ github.run_number }}" --notes "Test build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lira-apk
+          path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
