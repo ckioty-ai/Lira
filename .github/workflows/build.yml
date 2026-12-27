@@ -1,4 +1,4 @@
-name : Build Lira APK
+name: Build Lira APK
 on: workflow_dispatch
 
 jobs:
@@ -94,7 +94,9 @@ jobs:
                   JSONArray array = new JSONArray(json);
                   for (int i = 0; i < array.length(); i++) {
                       JSONObject o = array.getJSONObject(i);
-                      result.put(o.getString("type") + ":" + o.getString("id"), o.getString("badge"));
+                      String badge = o.getString("badge");
+                      String key = o.getString("type") + ":" + o.getString("id");
+                      result.put(badge.equals("crown") ? "crown:" + key : key, badge);
                   }
                   return result;
               }
@@ -114,6 +116,10 @@ jobs:
                   }
                   refresh();
                   return current.get(type + ":" + id);
+              }
+
+              public static boolean crown(int account, long dialogId) {
+                  return badge(account, dialogId > 0 ? "crown:user" : "crown:channel", Math.abs(dialogId)) != null;
               }
 
               public static void apply(int account, TLRPC.User user) {
@@ -221,6 +227,63 @@ jobs:
                    '                if (id == 9002) {\n'
                    '                    return;\n'
                    '                }\n')
+
+          # crown: icon next to the name and a line under the profile
+          import os
+          res = 'TMessagesProj/src/main/res/drawable/'
+          os.makedirs(res, exist_ok=True)
+          open(res + 'lira_crown.xml', 'w').write('<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="20dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFD54F" android:pathData="M3,7l5,4 4,-7 4,7 5,-4 -2,12H5z"/></vector>')
+
+          def crown_icon(target, pad):
+              return (pad + 'if (org.telegram.messenger.LiraBadges.crown(currentAccount, ' + target + ')) {\n'
+                      + pad + '    nameTextView.setLeftDrawableOutside(true);\n'
+                      + pad + '    nameTextView.setLeftDrawable(getContext().getDrawable(R.drawable.lira_crown).mutate());\n'
+                      + pad + '}\n')
+
+          old = '                nameTextView.setLeftDrawable(leftIcon);\n'
+          edit(pa, old, old + crown_icon('userId', ' ' * 16))
+          old = 'nameTextView.setLeftDrawable(getBotVerificationDrawable(chat.bot_verification_icon, false));\n                } else {\n                    nameTextView.setLeftDrawable(null);\n                }\n'
+          edit(pa, old, old + crown_icon('-chatId', ' ' * 16))
+          edit(pa, 'if (botAppRow >= 0 || bot_verification != null || bot_manager_id != null || invitedByUser != null || ownerUser != null) {',
+                   'final boolean liraCrown = org.telegram.messenger.LiraBadges.crown(currentAccount, did);\n'
+                   '                        if (liraCrown || botAppRow >= 0 || bot_verification != null || bot_manager_id != null || invitedByUser != null || ownerUser != null) {')
+          old = '                            if (bot_verification != null) {\n                                sb.append("x");\n'
+          edit(pa, old,
+               '                            if (liraCrown) {\n'
+               '                                if (sb.length() > 0) sb.append("\\n\\n");\n'
+               '                                sb.append(did > 0 ? "♛ این کاربر توسط Lira تأیید شده است." : "♛ این کانال توسط Lira تأیید شده است.");\n'
+               '                                if (bot_verification != null) sb.append("\\n\\n");\n'
+               '                            }\n' + old)
+          PY
+
+      - name: Lira arm64 only (faster build)
+        run: |
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a"/' TMessagesProj_AppStandalone/build.gradle
+          sed -i '/^        multiDexEnabled true/a\        ndk { abiFilters "arm64-v8a" }' TMessagesProj/build.gradle
+
+      - name: Lira server built in
+        run: |
+          curl -fsS --retry 3 -m 20 http://156.236.31.21:2398/owpengram/server-info > server-info.json
+          python3 - <<'PY'
+          import json, re
+          info = json.load(open('server-info.json'))
+          key = info['rsa_public_key_pem'].strip()
+          assert 'BEGIN RSA PUBLIC KEY' in key and '"' not in key and '\\' not in key
+          base = 'TMessagesProj/src/main/java/org/telegram/'
+          def edit(path, pattern, new):
+              s = open(base + path, encoding='utf-8').read()
+              s, n = re.subn(pattern, lambda m: new, s, count=1, flags=re.S)
+              assert n == 1, (path, pattern)
+              open(base + path, 'w', encoding='utf-8').write(s)
+          f = 'owpengram/OwpengramServers.java'
+          edit(f, r'DEFAULT_HOST = "[^"]*";', 'DEFAULT_HOST = "156.236.31.21";')
+          edit(f, r'static final String OWPENGRAM_RSA_KEY =.*?END RSA PUBLIC KEY-----";',
+               'static final String OWPENGRAM_RSA_KEY = "' + key.replace('\n', '\\n') + '";')
+          edit(f, r's\.name               = "OwpenGram";', 's.name               = "Lira";')
+          edit(f, r'This is a test OwpenGram server\.', 'Lira server')
+          edit(f, r's\.mainDcId           = 1;', 's.mainDcId           = %d;' % int(info['dc_id']))
+          edit('ui/ServerSelectFragment.java', r'return fragmentView;',
+               'uiHandler.postDelayed(() -> {\n            if (!destroyed) joinServer(OwpengramServers.owpengramServer());\n        }, 300);\n\n        return fragmentView;')
           PY
 
       - name: Signing key
